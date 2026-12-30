@@ -38,6 +38,8 @@ const PORT = parsePort();
 const HOST = '127.0.0.1';
 const POLL_MS = 2000;
 const UPLOAD_EVENT_THRESHOLD = 32 * 1024;   // 位元組精確模式：單次輪詢上傳門檻
+const UPLOAD_ACTIVE_BPS = 1024;             // 節點即時上傳速度 >= 1KB/s 視為正在上傳
+const NETTOP_BIN = '/usr/bin/nettop';
 const MERGE_WINDOW_MS = 15000;
 const NEWNODE_TTL_MS = 15 * 60 * 1000;      // 節點 15 分鐘未見 → 再接觸視為「新節點」
 const BASELINE_MS = 20000;                  // 啟動後 20 秒為基準期（僅建立節點清單，不發事件）
@@ -54,6 +56,7 @@ const state = {
   startedAt: Date.now(),
   byteMode: false,          // nettop 探測成功 → true
   nettopFailStreak: 0,
+  lastProbeAt: 0,           // 上次 nettop 探測時間（失敗後可定期重試）
   selfGeo: null,            // {lat, lon, country, city, query}
   nodeLastSeen: new Map(),  // ip -> ts（新節點判定）
   nodeStats: new Map(),     // ip -> {procs:Set, connCount, lastSeen, inTotal, outTotal, upSpeed, downSpeed}
@@ -523,17 +526,20 @@ async function poll() {
     const now = Date.now();
     const baseline = now - state.startedAt < BASELINE_MS;
 
+    // 基本模式時每 30 秒重試一次 nettop 探測（避免一次逾時就永久退回基本模式）
+    if (!state.byteMode && !IS_WIN && now - state.lastProbeAt > 30000) probeNettop();
+
     // 每輪先重置「即時」欄位，只保留本輪仍存在的程序／節點（避免已結束的連線殘留）
     for (const st of state.procStats.values()) {
       st.connCount = 0; st.upSpeed = 0; st.downSpeed = 0; st._seen = false;
     }
     for (const node of state.nodeStats.values()) {
-      node.connCount = 0; node.upSpeed = 0; node.downSpeed = 0; node._seen = false;
+      node.connCount = 0; node.upSpeed = 0; node.downSpeed = 0; node.upBytes = 0; node._seen = false;
     }
 
-    // nettop 與 lsof/netstat 並行執行，避免 nettop 拖慢每輪更新
+    // nettop 與 lsof/netstat 並行執行；-n 停用反查 DNS（否則 nettop 可能卡住數十秒）
     const nettopPromise = state.byteMode
-      ? run('nettop', ['-x', '-l', '1'], 8000).then(txt => ({ txt })).catch(err => ({ err }))
+      ? run(NETTOP_BIN, ['-x', '-n', '-l', '1'], 8000).then(txt => ({ txt })).catch(err => ({ err }))
       : null;
 
     const [connsTxt, netstatTxt] = await Promise.all([
@@ -576,6 +582,7 @@ async function poll() {
       const node = state.nodeStats.get(c.remote) || {
         procs: new Set(), connCount: 0, lastSeen: 0,
         inTotal: 0, outTotal: 0, upSpeed: 0, downSpeed: 0,
+        upBytes: 0, lastUploadAt: 0,
       };
       node.procs.add(c.procName);
       node.connCount++;
@@ -613,12 +620,18 @@ async function poll() {
           const node = state.nodeStats.get(c.remote) || {
             procs: new Set(), connCount: 0, lastSeen: 0,
             inTotal: 0, outTotal: 0, upSpeed: 0, downSpeed: 0,
+            upBytes: 0, lastUploadAt: 0,
           };
           node.inTotal += c._dIn; node.outTotal += c._dOut;
+          node.upBytes += c._dOut;
           node.upSpeed += dt > 0 ? c._dOut / dt : 0;
           node.downSpeed += dt > 0 ? c._dIn / dt : 0;
           node._seen = true;
           state.nodeStats.set(c.remote, node);
+        }
+        // 記錄最後上傳時間（用於「最新上傳節點」持續紅色判定）
+        for (const node of state.nodeStats.values()) {
+          if (node._seen && node.upSpeed >= UPLOAD_ACTIVE_BPS) node.lastUploadAt = now;
         }
         for (const key of nettopState.lastConn.keys()) {
           if (!nc.some(c => `${c.pid}|${c.proto}|${c.local}:${c.localPort}>${c.remote}:${c.port}` === key)) {
@@ -667,15 +680,16 @@ async function poll() {
 // nettop 探測 → 決定是否可用位元組精確模式
 async function probeNettop() {
   if (IS_WIN || state.byteMode) return; // Windows 無 nettop，固定使用基本模式
-  const t0 = Date.now();
+  state.lastProbeAt = Date.now();
   try {
-    const txt = await run('nettop', ['-x', '-l', '1'], 3500);
-    if (txt && txt.length > 100 && Date.now() - t0 < 3400) {
+    const txt = await run(NETTOP_BIN, ['-x', '-n', '-l', '1'], 4000);
+    if (txt && txt.length > 100) {
       state.byteMode = true;
       state.nettopFailStreak = 0;
+      if (state.lastError && state.lastError.includes('nettop')) state.lastError = null;
       console.log('✓ nettop 可用 → 位元組精確模式');
     }
-  } catch (_) { /* 維持基本模式 */ }
+  } catch (_) { /* 維持基本模式，稍後重試 */ }
 }
 
 // ---------- 快照輸出 ----------
@@ -700,6 +714,8 @@ function snapshot() {
         ip, scope: isPrivate(ip) ? 'lan' : 'wan',
         procs: [...n.procs].slice(0, 6), connCount: n.connCount, lastSeen: n.lastSeen,
         inTotal: n.inTotal, outTotal: n.outTotal, upSpeed: n.upSpeed, downSpeed: n.downSpeed,
+        upBytes: n.upBytes || 0, lastUploadAt: n.lastUploadAt || 0,
+        uploadingNow: state.byteMode && (n.upSpeed || 0) >= UPLOAD_ACTIVE_BPS,
         lat: g ? g.lat : null, lon: g ? g.lon : null,
         country: g ? g.country : '', region: g ? g.region : '', city: g ? g.city : '',
         org: g ? g.org : '', asn: g ? g.asn : '', isp: g ? g.isp : '',
@@ -707,6 +723,15 @@ function snapshot() {
     })
     .sort((a, b) => (b.lastSeen - a.lastSeen) || (b.connCount - a.connCount))
     .slice(0, 120);
+
+  // 最近一次有上傳資料的存活節點（單一；斷線即自動失效）
+  let latestUploadIp = null, latestUploadAt = 0;
+  for (const [ip, n] of state.nodeStats) {
+    if ((n.lastUploadAt || 0) > latestUploadAt) {
+      latestUploadAt = n.lastUploadAt;
+      latestUploadIp = ip;
+    }
+  }
 
   const connections = state.connections
     .map(c => ({
@@ -732,6 +757,8 @@ function snapshot() {
       ? processes.reduce((s, p) => s + p.downSpeed, 0)
       : state.global.downSpeed,
     eventCount: state.totalEvents,
+    latestUploadIp, latestUploadAt,
+    uploadActiveBps: UPLOAD_ACTIVE_BPS,
     nodes, processes, connections, events: state.events.slice(0, 100),
     selfGeo: state.selfGeo,
     error: state.lastError,
