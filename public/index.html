@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>網路上傳監控中心</title>
+<style>
+:root {
+  --bg: #0b0f17; --panel: #121826; --panel2: #0e1420; --line: #1f2a3d;
+  --text: #dbe4f0; --dim: #7c8aa0; --accent: #4cc9f0; --up: #ff9f43; --down: #4cc9f0;
+  --warn: #ff5d5d; --ok: #3ddc84;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg); color: var(--text); min-height: 100vh;
+  font-family: "PingFang TC", "Microsoft JhengHei", -apple-system, sans-serif;
+  padding: 18px 22px 40px;
+}
+.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
+
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+header h1 { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
+header h1 span { color: var(--accent); }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); display: inline-block; margin-right: 6px; }
+.dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); animation: pulse 2s infinite; }
+@keyframes pulse { 50% { opacity: .5; } }
+.stats { display: flex; gap: 14px; margin-left: auto; flex-wrap: wrap; }
+.stat {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 8px 14px; min-width: 128px;
+}
+.stat .k { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
+.stat .v { font-size: 16px; font-weight: 600; }
+.v.up { color: var(--up); } .v.down { color: var(--down); }
+.stat a { color: var(--accent); font-size: 13px; text-decoration: none; }
+.stat a:hover { text-decoration: underline; }
+
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; margin-bottom: 16px;
+}
+.card h2 { font-size: 14px; color: var(--dim); font-weight: 600; margin-bottom: 10px; letter-spacing: .5px; }
+.card h2 b { color: var(--text); }
+
+#graphWrap { background: var(--panel2); border-radius: 10px; overflow: hidden; }
+#graph { width: 100%; height: 560px; background: #0a0f1a; }
+.leaflet-container { background: #0a0f1a; font-family: inherit; }
+.leaflet-popup-content-wrapper { background: #0e1828; color: #dbe4f0; border-radius: 10px; border: 1px solid #2a3a54; box-shadow: 0 8px 24px rgba(0,0,0,.55); }
+.leaflet-popup-tip { background: #0e1828; }
+.leaflet-popup-content { margin: 14px 16px; font-size: 12.5px; line-height: 1.75; min-width: 240px; }
+.leaflet-popup-content b { color: #4cc9f0; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+.leaflet-control-zoom a { background: #0e1828 !important; color: #dbe4f0 !important; border-color: #2a3a54 !important; }
+.leaflet-control-zoom a:hover { background: #16233a !important; }
+.leaflet-control-attribution { background: rgba(14,24,40,.75) !important; color: #7c8aa0 !important; font-size: 10px !important; }
+.leaflet-control-attribution a { color: #4cc9f0 !important; }
+.nodeTip { background: #0e1828 !important; border: 1px solid #2a3a54 !important; color: #dbe4f0 !important; font-family: monospace !important; font-size: 11px !important; box-shadow: 0 4px 12px rgba(0,0,0,.5) !important; padding: 3px 8px !important; border-radius: 4px !important; }
+.leaflet-tooltip-top.nodeTip::before { border-top-color: #2a3a54 !important; }
+.legend { display: flex; gap: 18px; margin-top: 8px; font-size: 12px; color: var(--dim); flex-wrap: wrap; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; color: var(--dim); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; position: sticky; top: 0; background: var(--panel); }
+td { padding: 6px 8px; border-bottom: 1px solid #16202f; white-space: nowrap; }
+tr:hover td { background: #16202f; }
+.tblWrap { max-height: 340px; overflow: auto; border-radius: 8px; }
+.pill { padding: 1px 8px; border-radius: 20px; font-size: 11px; }
+.pill.wan { background: #3a2b12; color: var(--up); }
+.pill.lan { background: #12303a; color: var(--down); }
+.upc { color: var(--up); } .dnc { color: var(--down); }
+.dim { color: var(--dim); }
+
+.twoCol { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 980px) { .twoCol { grid-template-columns: 1fr; } }
+
+.barRow { display: grid; grid-template-columns: 180px 1fr 110px; gap: 10px; align-items: center; padding: 4px 0; font-size: 12.5px; }
+.barRow .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar { height: 14px; border-radius: 4px; background: linear-gradient(90deg, #ff9f4366, var(--up)); min-width: 2px; }
+.bar.dn { background: linear-gradient(90deg, #4cc9f066, var(--down)); }
+
+.ev { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: var(--panel2); }
+.ev .top { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.ev .t { color: var(--dim); font-size: 12px; }
+.ev .proc { font-weight: 700; color: var(--up); }
+.ev .bytes { margin-left: auto; color: var(--up); font-weight: 700; }
+.chips { margin: 6px 0 2px; display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { background: #1a2436; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 11.5px; }
+.chip b { color: var(--up); font-weight: 600; }
+details summary { cursor: pointer; color: var(--accent); font-size: 12.5px; margin-top: 6px; outline: none; }
+.fileList { margin: 8px 0 2px; list-style: none; }
+.fileList li { font-size: 12px; padding: 4px 0; border-bottom: 1px dashed #1c2739; display: grid; grid-template-columns: 220px 100px 160px 1fr; gap: 10px; align-items: baseline; }
+.fileList li .fname { color: var(--fg, #dbe4f0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.fileList li .fsize { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+.fileList li .ftime { color: var(--dim); font-variant-numeric: tabular-nums; }
+.fileList li .fpath { color: var(--dim); word-break: break-all; white-space: normal; font-family: monospace; font-size: 11px; }
+.fileList li .fh { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #5a6a82; font-weight: 700; padding-bottom: 2px; border-bottom: 1px solid #2a3a54; }
+.fileList li.head { border-bottom: 1px solid #2a3a54; padding-bottom: 3px; }
+.note { color: var(--dim); font-size: 12px; margin-top: 6px; }
+.empty { color: var(--dim); text-align: center; padding: 26px 0; font-size: 13px; }
+footer { color: var(--dim); font-size: 11.5px; line-height: 1.7; margin-top: 6px; }
+
+/* 控制按鈕 */
+.controls { display: flex; gap: 10px; align-items: center; }
+.btn {
+  border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: all .15s ease; font-family: inherit;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: .4; cursor: not-allowed; border-color: var(--line); color: var(--dim); }
+.btn.start { color: var(--ok); border-color: #3ddc8444; }
+.btn.start:hover:not(:disabled) { border-color: var(--ok); box-shadow: 0 0 10px #3ddc8433; }
+.btn.stop  { color: var(--warn); border-color: #ff5d5d44; }
+.btn.stop:hover:not(:disabled) { border-color: var(--warn); box-shadow: 0 0 10px #ff5d5d33; }
+.status-tag { font-size: 11px; padding: 2px 10px; border-radius: 20px; border: 1px solid var(--line); color: var(--dim); letter-spacing: .5px; }
+
+/* 服務啟動面板 */
+.launcher { position: fixed; inset: 0; z-index: 3000; background: rgba(11,15,23,.97); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.launcher.hidden { display: none; }
+.launcherBox { max-width: 520px; width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 26px 28px; }
+.launcherBox h2 { margin: 0 0 12px; font-size: 18px; color: var(--text); }
+.launcherBox p { margin: 0 0 14px; font-size: 13px; line-height: 1.7; color: var(--dim); }
+.launcherBox code { background: #0b0f17; padding: 1px 5px; border-radius: 4px; color: var(--accent); }
+.launcherRow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 16px 0 10px; }
+.launcherRow label { font-size: 13px; color: var(--dim); }
+.launcherRow input { width: 110px; padding: 8px 10px; background: #0b0f17; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-size: 14px; font-family: inherit; }
+.launcherRow input:focus { outline: none; border-color: var(--accent); }
+.launchStatus { min-height: 20px; font-size: 12.5px; line-height: 1.6; color: var(--ok); margin-top: 8px; }
+.launchStatus.err { color: var(--warn); }
+.launchHint { margin-top: 14px !important; font-size: 12px !important; }
+</style>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>/* 地圖弧線用 SVG polyline 替代，用 L.polyline */</style>
+</head>
+<body>
+
+<div id="launcher" class="launcher hidden">
+  <div class="launcherBox">
+    <h2>網路監控服務尚未啟動</h2>
+    <p>點擊下方按鈕後，系統會開啟 Terminal 執行 <code>node server.js</code>，完成後自動開啟本頁。<br>
+       若本機未安裝 Node.js，會先顯示提示，經你確認後自動安裝。</p>
+    <div class="launcherRow">
+      <label for="portInput">服務埠號</label>
+      <input id="portInput" type="number" min="1024" max="65535" value="7788" />
+      <button id="btnLaunch" class="btn start" onclick="startService()">▶ 啟動服務</button>
+    </div>
+    <div id="launchStatus" class="launchStatus"></div>
+    <p class="launchHint">也可直接雙擊資料夾中的 <code>start-monitor.command</code> 啟動（預設埠 7788）。</p>
+  </div>
+</div>
+
+<header>
+  <h1><span class="dot" id="dot"></span>網路上傳監控中心</h1>
+  <div class="stats">
+    <div class="stat"><div class="k">監控狀態</div><div class="v" id="status">連線中…</div></div>
+    <div class="stat"><div class="k">服務埠</div><div class="v mono" id="svcPort">—</div></div>
+    <div class="stat"><div class="k">偵測模式</div><div class="v" id="mode" style="font-size:13px">—</div></div>
+    <div class="stat"><div class="k">總上傳速度</div><div class="v up mono" id="upTotal">0 B/s</div></div>
+    <div class="stat"><div class="k">總下載速度</div><div class="v down mono" id="downTotal">0 B/s</div></div>
+    <div class="stat"><div class="k">已記錄上傳事件</div><div class="v mono" id="evCount">0</div></div>
+    <div class="stat"><div class="k">完整紀錄</div><div class="v"><a href="#" id="btnPdf" onclick="exportPageToPDF(event)">轉換成 PDF 並下載</a></div></div>
+  </div>
+  <div class="controls">
+    <button id="btnStart" class="btn start" onclick="toggleMonitor('start')">▶ 啟動監控</button>
+    <button id="btnStop"  class="btn stop"  onclick="toggleMonitor('stop')" disabled>⏹ 停止監控</button>
+  </div>
+</header>
+
+<div class="card">
+  <h2>連線節點拓撲 — <b>本機 ↔ 遠端節點</b>（線寬＝流量，節點大小＝累計傳輸量）</h2>
+  <div id="graphWrap">
+    <div id="graph"></div>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--up)"></i>主要為上傳</span>
+    <span><i style="background:var(--down)"></i>主要為下載</span>
+    <span><i style="background:#8a7bff"></i>雙向</span>
+    <span>節點標籤：<span class="upc">↑</span>上傳速度 / <span class="dnc">↓</span>下載速度 / 關聯程序</span>
+  </div>
+</div>
+
+<div class="twoCol">
+  <div class="card">
+    <h2 id="rankUpTitle">程序對外連線數排行 TOP 10</h2>
+    <div id="procRank"><div class="empty">載入中…</div></div>
+  </div>
+  <div class="card">
+    <h2 id="rankDnTitle">程序接觸節點連線數排行 TOP 10</h2>
+    <div id="procRankDn"><div class="empty">載入中…</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>即時連線明細（遠端節點）</h2>
+  <div class="tblWrap">
+    <table>
+      <thead><tr>
+        <th>程序</th><th>PID</th><th>協定</th><th>本機位址</th><th>遠端節點</th>
+        <th>類型</th><th>狀態</th><th>↑ 上傳速度</th><th>↓ 下載速度</th><th>累計收/發</th>
+      </tr></thead>
+      <tbody id="connBody"><tr><td colspan="10" class="empty">載入中…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card" id="evCard">
+  <h2>節點接觸記錄（程序首次連上新遠端節點時，快照其開啟中的檔案）</h2>
+  <div id="events"><div class="empty">尚未偵測到上傳活動或新節點接觸。</div></div>
+  <footer>
+    每 2 秒取樣：lsof 取得程序↔遠端節點連線拓撲；netstat 提供全域上/下傳速度；若本機 nettop 可快速執行則自動升級為「位元組精確模式」（每程序上傳量 ≥ 32KB/2s 即記錄事件）。
+    事件發生時以 lsof 快照該程序開啟中的使用者檔案（僅 /Users、/tmp 等，排除快取與系統元件）作為可能的上傳來源推估。完整頁面內容可按右上「轉換成 PDF 並下載」保存。
+    免 root 執行僅能看到目前使用者的程序；以 sudo node server.js 啟動可涵蓋全系統程序。
+  </footer>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- 服務埠與 API 位址（支援 file:// 直接開啟與 http:// 服務） ----------
+const DEFAULT_PORT = 7788;
+const SERVED_VIA_HTTP = location.protocol === 'http:' || location.protocol === 'https:';
+function readQueryPort() {
+  try { return parseInt(new URLSearchParams(location.search).get('port'), 10) || 0; } catch (_) { return 0; }
+}
+function readSavedPort() {
+  try { return parseInt(localStorage.getItem('netmon_port'), 10) || 0; } catch (_) { return 0; }
+}
+let PORT = SERVED_VIA_HTTP ? (Number(location.port) || 80) : (readQueryPort() || readSavedPort() || DEFAULT_PORT);
+let API_BASE = SERVED_VIA_HTTP ? '' : `http://127.0.0.1:${PORT}`;
+
+function fmtB(n) {
+  if (!n || n < 0) n = 0;
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+}
+const fmtS = n => fmtB(n) + '/s';
+function fmtT(ms) {
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h}時${m}分` : m ? `${m}分${s % 60}秒` : `${s}秒`;
+}
+function fmtClock(ts) {
+  const d = new Date(ts);
+  const p = x => String(x).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// ---------- Leaflet 世界地圖 Router ----------
+let _Lmap = null, _LarcLayer = null, _LnodeLayer = null, _Lfitted = false;
+function ensureMap() {
+  if (_Lmap) return _Lmap;
+  _Lmap = L.map('graph', {
+    zoomControl: true, worldCopyJump: true, minZoom: 1, maxZoom: 16,
+    closePopupOnClick: false, // 詳細資訊只能再次點擊同一節點或按 × 關閉
+  });
+  // 主 tile：Esri 世界街道圖（全球含 zoom 0-1，OSM 在本地被封鎖、高德低縮放無圖）
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+    attribution: '© Esri', minZoom: 1, maxZoom: 16,
+  }).addTo(_Lmap);
+  // arc 層放在 node 層之下，確保 marker 永不被弧線壓住
+  _LarcLayer = L.layerGroup().addTo(_Lmap);
+  _LnodeLayer = L.layerGroup().addTo(_Lmap);
+  _Lmap.createPane('arcPane').style.zIndex = 300; // tilepane=200, overlaypane=400, 放 300
+  _Lmap.createPane('nodePane').style.zIndex = 450; // overlaypane 上層
+  _Lmap.setView([30, 110], 4);
+  return _Lmap;
+}
+
+// 平面弧線：直接在經緯度平面上以二次貝茲曲線連接兩點
+// 不取大圓最短路徑、不處理換日線，避免跨 180° 被切成折線
+function makeArc(lat1, lon1, lat2, lon2, steps = 64) {
+  const dx = lon2 - lon1, dy = lat2 - lat1;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) return [[lat1, lon1], [lat2, lon2]];
+  // 垂直於弦的方向決定彎曲側：不同方位的連線自然往不同側張開，不會疊成條紋
+  const bow = Math.min(len * 0.3, 24);
+  const nx = -dy / len, ny = dx / len;
+  const cx = lon1 + dx / 2 + nx * bow;
+  const cy = lat1 + dy / 2 + ny * bow;
+  const path = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps, u = 1 - t;
+    const lon = u * u * lon1 + 2 * u * t * cx + t * t * lon2;
+    const lat = u * u * lat1 + 2 * u * t * cy + t * t * lat2;
+    path.push([Math.max(-82, Math.min(82, lat)), lon]);
+  }
+  return path;
+}
+
+// 同座標 marker 偏移（用 hash 決定角度），避免重疊
+function perturb(ip, idx) {
+  const n = ip.split('.').reduce((s, v) => s + parseInt(v, 10), 0) + idx * 17;
+  const ang = (n * 137.508) % 360 * Math.PI / 180;
+  return [0.012 * Math.cos(ang), 0.012 * Math.sin(ang)];
+}
+
+// ---------- 節點詳細資訊（保持顯示，再次點擊同一節點才隱藏） ----------
+let _nodePopup = null; // { key, popup }
+function closeNodePopup() {
+  if (!_nodePopup) return;
+  const p = _nodePopup.popup;
+  _nodePopup = null;
+  p.remove();
+}
+function toggleNodePopup(key, latlng, html) {
+  if (_nodePopup && _nodePopup.key === key) { closeNodePopup(); return; }
+  closeNodePopup();
+  const popup = L.popup({ maxWidth: 300, closeButton: true, autoPan: true })
+    .setLatLng(latlng).setContent(html);
+  popup.on('remove', () => { if (_nodePopup && _nodePopup.popup === popup) _nodePopup = null; });
+  popup.openOn(_Lmap);
+  _nodePopup = { key, popup };
+}
+// 每 2 秒重繪時同步更新內容，不關閉已開啟的詳細資訊
+function refreshNodePopup(key, latlng, html) {
+  if (!_nodePopup || _nodePopup.key !== key) return;
+  _nodePopup.popup.setLatLng(latlng).setContent(html);
+}
+
+function buildPopup(n) {
+  const loc = [n.city, n.region, n.country].filter(Boolean).join(', ') || '—';
+  const org = (n.org || '').trim() || (n.isp || '').trim() || '—';
+  const asn = (n.asn || '').trim() || '—';
+  const info = [];
+  info.push(`📍 <b>${loc}</b>`);
+  info.push(`🌐 ${asn}`);
+  info.push(`🏢 ${org}`);
+  if (n.procs && n.procs.length) info.push(`📡 關聯程序：${n.procs.slice(0, 5).join(', ')}${n.procs.length > 5 ? ` +${n.procs.length - 5}` : ''}`);
+  info.push(`🔗 ${n.connCount} 條連線`);
+  if (n.inTotal + n.outTotal > 0) info.push(`📦 累計 ${fmtB(n.inTotal + n.outTotal)}（↑${fmtB(n.outTotal)} / ↓${fmtB(n.inTotal)}）`);
+  if (n.upSpeed + n.downSpeed > 0) info.push(`⚡ 即時 ↑${fmtS(n.upSpeed)} / ↓${fmtS(n.downSpeed)}`);
+  return `<b style="font-family:monospace">${n.ip}</b><br>${info.join('<br>')}`;
+}
+
+function drawMapGraph(nodes, selfGeo, mode) {
+  const map = ensureMap();
+  _LarcLayer.clearLayers();
+  _LnodeLayer.clearLayers();
+
+  if (!selfGeo || selfGeo.lat == null) {
+    map.setView([30, 110], 3);
+    _Lfitted = false;
+  }
+
+  const selfLL = selfGeo ? [selfGeo.lat, selfGeo.lon] : [30, 110];
+  const visible = nodes.filter(n => n.connCount > 0 || (mode === 'bytes' && (n.inTotal + n.outTotal > 0)));
+
+  // 座標微擾：相同 lat/lon 節點自動錯位
+  const coordCnt = new Map();
+  const positioned = visible.map(n => {
+    if (n.lat == null || n.lon == null) return null;
+    const key = `${n.lat.toFixed(3)},${n.lon.toFixed(3)}`;
+    const idx = coordCnt.get(key) || 0;
+    coordCnt.set(key, idx + 1);
+    let lat = n.lat, lon = n.lon;
+    if (idx > 0) {
+      const [dLat, dLon] = perturb(n.ip, idx);
+      lat += dLat; lon += dLon;
+    }
+    return { node: n, lat, lon };
+  }).filter(Boolean);
+
+  // 連線弧線（去重 + 過濾太近的節點）
+  const arcDrawn = new Set();
+  const toRad = d => d * Math.PI / 180;
+  const selfLatR = toRad(selfLL[0]), selfLonR = toRad(selfLL[1]);
+  for (const p of positioned) {
+    const n = p.node;
+    // 同一經緯度只畫一條弧線（marker 還是全部畫）
+    const arcKey = `${n.lat?.toFixed(3)},${n.lon?.toFixed(3)}`;
+    if (arcDrawn.has(arcKey)) continue;
+    arcDrawn.add(arcKey);
+    // 距離 self < 50km 的不畫弧（本地節點）
+    if (n.lat == null || n.lon == null) continue;
+    const dLatR = toRad(n.lat - selfLL[0]);
+    const dLonR = toRad(Math.abs(n.lon - selfLL[1]) > 180 ? ((n.lon > selfLL[1] ? -360 : 360) + n.lon - selfLL[1]) : (n.lon - selfLL[1]));
+    const distKM = 2 * Math.asin(Math.sqrt(Math.sin(dLatR / 2) ** 2 + Math.cos(selfLatR) * Math.cos(toRad(n.lat)) * Math.sin(dLonR / 2) ** 2)) * 6371;
+    if (distKM < 50) continue;
+    const total = n.inTotal + n.outTotal;
+    const col = mode === 'bytes'
+      ? (n.outTotal > n.inTotal * 1.3 ? '#ff9f43' : n.inTotal > n.outTotal * 1.3 ? '#4cc9f0' : '#8a7bff')
+      : (n.scope === 'lan' ? '#4cc9f0' : '#ff9f43');
+    const w = mode === 'bytes'
+      ? Math.max(1, Math.min(6, 1 + Math.log10(n.upSpeed + n.downSpeed + 1) / 1.8))
+      : Math.max(0.8, Math.min(5, 0.8 + n.connCount / 3));
+    // 直接以平面貝茲曲線連接，不切換日線
+    L.polyline(makeArc(selfLL[0], selfLL[1], p.lat, p.lon), {
+      color: col, weight: w, opacity: 0.65, smoothFactor: 0, lineCap: 'round', pane: 'arcPane',
+    }).addTo(_LarcLayer);
+  }
+
+  // 本機節點（最上層）
+  const selfLabel = '本機' + (selfGeo && selfGeo.city ? ` · ${selfGeo.city}` : '');
+  const selfPopup = [
+    `<b style="color:#3ddc84">${selfLabel}</b>`,
+    selfGeo ? `📍 ${selfGeo.city || ''}, ${selfGeo.region || ''}, ${selfGeo.country || ''}` : '',
+    selfGeo && selfGeo.query ? `🌐 ${selfGeo.query}` : '',
+    selfGeo && selfGeo.asn ? `🏢 ${selfGeo.asn} ${selfGeo.org || ''}` : '',
+  ].filter(Boolean).join('<br>');
+  const selfDot = L.circleMarker(selfLL, { radius: 11, color: '#3ddc84', fillColor: '#3ddc84', fillOpacity: 0.95, weight: 2.5, pane: 'nodePane' });
+  selfDot.addTo(_LnodeLayer).on('click', () => toggleNodePopup('__self__', selfLL, selfPopup));
+  // 發光環
+  L.circleMarker(selfLL, { radius: 18, color: '#3ddc84', fillColor: '#3ddc84', fillOpacity: 0.15, weight: 0, pane: 'nodePane' }).addTo(_LnodeLayer);
+  selfDot.bringToFront();
+
+  // 遠端節點
+  for (const p of positioned) {
+    const n = p.node;
+    const total = n.inTotal + n.outTotal;
+    const col = mode === 'bytes'
+      ? (n.outTotal > n.inTotal * 1.3 ? '#ff9f43' : n.inTotal > n.outTotal * 1.3 ? '#4cc9f0' : '#8a7bff')
+      : (n.scope === 'lan' ? '#4cc9f0' : '#ff9f43');
+    const r = mode === 'bytes'
+      ? Math.max(4, Math.min(14, 4 + Math.sqrt(total) / 100))
+      : Math.max(3, Math.min(12, 3 + n.connCount * 0.8));
+    const cm = L.circleMarker([p.lat, p.lon], {
+      radius: r, color: col, fillColor: n.scope === 'lan' ? '#1a4a5a' : '#4a2810', fillOpacity: 0.85, weight: 1.5,
+      pane: 'nodePane',
+    }).addTo(_LnodeLayer);
+    cm.on('click', () => toggleNodePopup(n.ip, [p.lat, p.lon], buildPopup(n)));
+    // 細 tooltip（hover 顯示 IP）
+    cm.bindTooltip(n.ip, { direction: 'top', offset: [0, -r], className: 'nodeTip' });
+  }
+
+  // 已開啟的詳細資訊：重繪後同步更新內容與位置，節點消失才關閉
+  if (_nodePopup) {
+    if (_nodePopup.key === '__self__') {
+      refreshNodePopup('__self__', selfLL, selfPopup);
+    } else {
+      const p = positioned.find(x => x.node.ip === _nodePopup.key);
+      if (p) refreshNodePopup(_nodePopup.key, [p.lat, p.lon], buildPopup(p.node));
+      else closeNodePopup();
+    }
+  }
+
+  // 首次 fitBounds
+  if (!_Lfitted && positioned.length > 0) {
+    const all = [[selfLL[0], selfLL[1]], ...positioned.map(p => [p.lat, p.lon])];
+    map.fitBounds(all, { padding: [60, 60], maxZoom: 12 });
+    _Lfitted = true;
+  } else if (!_Lfitted) {
+    map.setView(selfLL, 5);
+    _Lfitted = true;
+  }
+}
+
+// ---------- 各區塊渲染 ----------
+function renderRanks(procs, id, key, cls, mode) {
+  const top = mode === 'bytes'
+    ? procs.filter(p => p[key] > 0).slice(0, 10)
+    : procs.filter(p => p.connCount > 0).slice(0, 10);
+  if (!top.length) { $(id).innerHTML = '<div class="empty">目前沒有流量</div>'; return; }
+  const val = p => mode === 'bytes' ? p[key] : p.connCount;
+  const max = val(top[0]) || 1;
+  $(id).innerHTML = top.map(p => `
+    <div class="barRow">
+      <div class="nm" title="${esc(p.path || p.name)}">${esc(p.name)} <span class="dim">#${p.pid}</span></div>
+      <div><div class="bar ${cls}" style="width:${Math.max(2, val(p) / max * 100)}%"></div></div>
+      <div class="mono ${cls === '' ? 'upc' : 'dnc'}" style="text-align:right">${mode === 'bytes' ? fmtS(p[key]) : p.connCount + ' 條'}</div>
+    </div>`).join('');
+}
+
+function renderConns(conns, mode) {
+  if (!conns.length) { $('connBody').innerHTML = '<tr><td colspan="10" class="empty">目前沒有活動連線</td></tr>'; return; }
+  $('connBody').innerHTML = conns.slice(0, 80).map(c => `
+    <tr>
+      <td title="${esc(c.name)}">${esc(c.name)}</td>
+      <td class="dim">${c.pid}</td>
+      <td class="dim">${c.proto}</td>
+      <td class="mono dim">${esc(c.local)}</td>
+      <td class="mono">${esc(c.remote)}</td>
+      <td><span class="pill ${c.scope}">${c.scope === 'lan' ? '區網' : '網際'}</span></td>
+      <td class="dim">${esc(c.state)}</td>
+      <td class="mono upc">${mode === 'bytes' && c.upSpeed > 1 ? fmtS(c.upSpeed) : '—'}</td>
+      <td class="mono dnc">${mode === 'bytes' && c.downSpeed > 1 ? fmtS(c.downSpeed) : '—'}</td>
+      <td class="mono dim">${mode === 'bytes' ? fmtB(c.outTotal) + ' / ' + fmtB(c.inTotal) : '—'}</td>
+    </tr>`).join('');
+}
+
+const KIND_LABEL = { bytes: '大量上傳', newnode: '新節點接觸' };
+function renderEvents(evs, mode) {
+  if (!evs.length) { $('events').innerHTML = '<div class="empty">尚未偵測到上傳活動或新節點接觸。</div>'; return; }
+  $('events').innerHTML = evs.slice(0, 30).map(ev => {
+    const nodes = Object.entries(ev.nodes || {}).map(([ip, b]) =>
+      `<span class="chip">→ ${esc(ip)}${mode === 'bytes' && b ? ` <b>${fmtB(b)}</b>` : ''}</span>`).join('');
+    let filesHtml = '';
+    if (ev.fileError) filesHtml = `<div class="note">⚠ ${esc(ev.fileError)}</div>`;
+    else if (ev.files && ev.files.length) {
+      filesHtml = `
+        <details open><summary>開啟中的檔案（${ev.files.length} 個）— 可能的上傳來源</summary>
+        <ul class="fileList">
+          <li class="head"><span class="fh">名稱</span><span class="fh" style="text-align:right">大小</span><span class="fh">修改時間</span><span class="fh">路徑</span></li>
+          ${ev.files.map(f => {
+            const name = (f.path || '').split('/').pop() || f.path;
+            const mtime = f.mtime ? new Date(f.mtime) : null;
+            const timeStr = mtime ? fmtClock(mtime.getTime()) : '—';
+            return `<li>
+              <span class="fname">${esc(name)}</span>
+              <span class="fsize">${f.size ? fmtB(f.size) : '—'}</span>
+              <span class="ftime">${timeStr}</span>
+              <span class="fpath">${esc(f.path)}</span>
+            </li>`;
+          }).join('')}
+        </ul></details>`;
+    } else if (ev._done) filesHtml = `<div class="note">${esc(ev.note || '無檔案資訊')}</div>`;
+    else filesHtml = `<div class="note">⏳ 檔案快照擷取中…</div>`;
+    return `
+      <div class="ev">
+        <div class="top">
+          <span class="t">${fmtClock(ev.ts)}</span>
+          <span class="pill" style="background:${ev.kind === 'bytes' ? '#3a2b12' : '#12303a'};color:${ev.kind === 'bytes' ? 'var(--up)' : 'var(--down)'}">${KIND_LABEL[ev.kind] || ev.kind}</span>
+          <span class="proc">${esc(ev.name)}</span>
+          <span class="dim">#${ev.pid}</span>
+          <span class="dim" title="${esc(ev.path)}">${esc(ev.path || '')}</span>
+          ${ev.kind === 'bytes' ? `<span class="bytes mono">↑ 共 ${fmtB(ev.bytesOut)}</span>` : ''}
+        </div>
+        <div class="chips">${nodes || '<span class="chip dim">目的地未知（UDP/已斷線）</span>'}</div>
+        ${filesHtml}
+      </div>`;
+  }).join('');
+}
+
+// ---------- 控制按鈕 ----------
+async function toggleMonitor(action) {
+  const btnStart = $('btnStart'), btnStop = $('btnStop');
+  btnStart.disabled = true; btnStop.disabled = true;
+  try {
+    const r = await fetch(API_BASE + '/api/control', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    const resp = await r.json();
+    updateButtonState(resp.running);
+  } catch (e) {
+    console.error('控制失敗', e);
+  } finally {
+    tick(); // 立即刷新
+  }
+}
+function updateButtonState(running) {
+  $('btnStart').disabled = running;
+  $('btnStop').disabled  = !running;
+}
+
+// ---------- 目前頁面轉 PDF 並自動下載 ----------
+let _pdfBusy = false;
+async function exportPageToPDF(ev) {
+  if (ev) ev.preventDefault();
+  if (_pdfBusy) return;
+  if (!window.html2canvas || !window.jspdf || !window.jspdf.jsPDF) {
+    alert('PDF 元件尚未載入完成，請確認網路連線後再試一次。');
+    return;
+  }
+  _pdfBusy = true;
+  const btn = $('btnPdf');
+  const label = btn.textContent;
+  btn.textContent = '轉換中…';
+  btn.style.pointerEvents = 'none';
+  btn.style.opacity = '0.6';
+  try {
+    // 讓「轉換中」狀態先繪出，再進行截圖
+    await new Promise(r => setTimeout(r, 50));
+
+    const canvas = await html2canvas(document.body, {
+      backgroundColor: '#0b0f17',
+      useCORS: true,
+      allowTaint: false,
+      logging: false,
+      scale: Math.min(2, window.devicePixelRatio || 1),
+      onclone: (doc) => {
+        const b = doc.getElementById('btnPdf');
+        if (b) { b.textContent = '轉換成 PDF 並下載'; b.style.opacity = '1'; }
+        // 展開頁面中的內部捲動容器，並讓表格自動換行，確保 PDF 收錄完整內容
+        const st = doc.createElement('style');
+        st.textContent = `
+          .tblWrap { max-height: none !important; overflow: visible !important; }
+          th { position: static !important; }
+          table { table-layout: auto; width: 100%; }
+          td, th { white-space: normal; word-break: break-all; font-size: 10.5px; padding: 4px 5px; }
+          td:nth-child(1), th:nth-child(1) { min-width: 78px; }
+          td:nth-child(2), th:nth-child(2),
+          td:nth-child(3), th:nth-child(3),
+          td:nth-child(6), th:nth-child(6),
+          td:nth-child(7), th:nth-child(7) { white-space: nowrap; }
+        `;
+        doc.head.appendChild(st);
+      },
+    });
+
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+    const margin = 8;
+    const usableW = 210 - margin * 2;
+    const usableH = 297 - margin * 2;
+    const mmPerPx = usableW / canvas.width;
+    const sliceH = Math.max(1, Math.floor(usableH / mmPerPx));
+
+    let y = 0, page = 0;
+    while (y < canvas.height) {
+      const h = Math.min(sliceH, canvas.height - y);
+      const slice = document.createElement('canvas');
+      slice.width = canvas.width;
+      slice.height = h;
+      const ctx = slice.getContext('2d');
+      ctx.fillStyle = '#0b0f17';
+      ctx.fillRect(0, 0, slice.width, h);
+      ctx.drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
+      if (page > 0) pdf.addPage();
+      pdf.addImage(slice.toDataURL('image/jpeg', 0.93), 'JPEG', margin, margin, usableW, h * mmPerPx);
+      y += h;
+      page++;
+    }
+
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    pdf.save(`網路上傳監控_${stamp}.pdf`);
+  } catch (err) {
+    console.error(err);
+    alert('PDF 產生失敗：' + (err && err.message ? err.message : err));
+  } finally {
+    _pdfBusy = false;
+    btn.textContent = label;
+    btn.style.pointerEvents = '';
+    btn.style.opacity = '';
+  }
+}
+
+// ---------- 主迴圈 ----------
+let startedAt = 0;
+const MODE_LABEL = { bytes: '位元組精確（nettop）', basic: '節點監聽（lsof＋netstat）' };
+async function tick() {
+  try {
+    const r = await fetch(API_BASE + '/api/snapshot');
+    const d = await r.json();
+    $('svcPort').textContent = PORT;
+    updateButtonState(d.status === 'running');
+    $('dot').classList.toggle('on', d.status === 'running');
+    $('status').textContent = d.status === 'running' ? '監控中' : '已停止';
+    $('mode').textContent = MODE_LABEL[d.mode] || d.mode;
+    $('mode').style.color = d.mode === 'bytes' ? 'var(--ok)' : 'var(--dim)';
+    $('upTotal').textContent = fmtS(d.totalUpSpeed);
+    $('downTotal').textContent = fmtS(d.totalDownSpeed);
+    $('evCount').textContent = d.eventCount;
+    $('rankUpTitle').textContent = d.mode === 'bytes' ? '程序上傳排行 TOP 10' : '程序對外連線數排行 TOP 10';
+    $('rankDnTitle').textContent = d.mode === 'bytes' ? '程序下載排行 TOP 10' : '程序接觸節點連線數排行 TOP 10';
+    document.querySelector('#evCard h2').textContent = d.mode === 'bytes'
+      ? '上傳檔案記錄（偵測到程序大量對外上傳時，快照其開啟中的檔案）'
+      : '節點接觸記錄（程序首次連上新遠端節點時，快照其開啟中的檔案）';
+    startedAt = d.startedAt;
+    drawMapGraph(d.nodes, d.selfGeo, d.mode);
+    renderRanks(d.processes, 'procRank', 'upSpeed', '', d.mode);
+    renderRanks(d.processes, 'procRankDn', 'downSpeed', 'dn', d.mode);
+    renderConns(d.connections, d.mode);
+    renderEvents(d.events, d.mode);
+  } catch (e) {
+    $('dot').classList.remove('on');
+    $('status').textContent = '離線';
+  }
+}
+// ---------- 啟動面板與服務探測 ----------
+let monitorStarted = false, launchTimer = null;
+
+function showLauncher() { $('launcher').classList.remove('hidden'); }
+function hideLauncher() { $('launcher').classList.add('hidden'); }
+function setLaunchStatus(text, isErr) {
+  const el = $('launchStatus');
+  el.textContent = text || '';
+  el.classList.toggle('err', !!isErr);
+}
+
+async function probeServer(base) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 1500);
+  try {
+    const r = await fetch(base + '/api/snapshot', { signal: ctl.signal, cache: 'no-store' });
+    if (!r.ok) return false;
+    const d = await r.json();
+    return typeof d === 'object' && d !== null && 'status' in d;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function beginMonitor() {
+  if (monitorStarted) return;
+  monitorStarted = true;
+  hideLauncher();
+  $('svcPort').textContent = PORT;
+  tick();
+  setInterval(tick, 2000);
+  setInterval(() => { if (startedAt) document.title = `網路上傳監控（運行 ${fmtT(Date.now() - startedAt)}）`; }, 5000);
+}
+
+async function startService() {
+  const raw = parseInt($('portInput').value, 10);
+  if (!Number.isInteger(raw) || raw < 1024 || raw > 65535) {
+    setLaunchStatus('請輸入 1024–65535 之間的埠號。', true);
+    return;
+  }
+  try { localStorage.setItem('netmon_port', String(raw)); } catch (_) {}
+  const base = `http://127.0.0.1:${raw}`;
+  $('btnLaunch').disabled = true;
+  setLaunchStatus(`正在啟動服務（埠 ${raw}）…請在開啟的 Terminal 視窗確認。`, false);
+  try { window.location.href = `netmon://start?port=${raw}`; } catch (_) {}
+  let waited = 0;
+  clearInterval(launchTimer);
+  launchTimer = setInterval(async () => {
+    waited += 1;
+    if (await probeServer(base)) {
+      clearInterval(launchTimer);
+      if (SERVED_VIA_HTTP && String(raw) === String(PORT)) {
+        $('btnLaunch').disabled = false;
+        setLaunchStatus('', false);
+        beginMonitor();
+      } else {
+        window.location.href = `${base}/`;
+      }
+      return;
+    }
+    if (waited >= 20) {
+      clearInterval(launchTimer);
+      $('btnLaunch').disabled = false;
+      setLaunchStatus('未偵測到服務啟動。請確認已允許開啟「NetMonitorLauncher」，或直接雙擊 start-monitor.command。', true);
+    }
+  }, 1000);
+}
+
+async function boot() {
+  $('portInput').value = PORT;
+  if (await probeServer(API_BASE)) { beginMonitor(); return; }
+  showLauncher();
+}
+boot();
+</script>
+</body>
+</html>
