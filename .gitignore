@@ -2,3 +2,5 @@
 data/*.log
 data/upload-records.jsonl
 *.tmp
+node_modules/
+dist/

@@ -43,9 +43,10 @@ const NEWNODE_TTL_MS = 15 * 60 * 1000;      // 節點 15 分鐘未見 → 再接
 const BASELINE_MS = 20000;                  // 啟動後 20 秒為基準期（僅建立節點清單，不發事件）
 const MAX_EVENTS = 500;
 const MAX_FILES_PER_EVENT = 50;
-const DATA_DIR = path.join(__dirname, 'data');
+// 可由 Electron 包裝版以環境變數覆寫（asar 內不可寫入，資料需放 userData）
+const DATA_DIR = process.env.NETMON_DATA_DIR || path.join(__dirname, 'data');
 const RECORD_FILE = path.join(DATA_DIR, 'upload-records.jsonl');
-const PUBLIC_DIR = path.join(__dirname, 'public');
+const PUBLIC_DIR = process.env.NETMON_PUBLIC_DIR || path.join(__dirname, 'public');
 
 // ---------- 狀態 ----------
 const state = {
