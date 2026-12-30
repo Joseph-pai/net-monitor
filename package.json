@@ -1,6 +1,6 @@
 {
   "name": "net-monitor",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "網路上傳監控中心（本機網路流量與上傳事件監控）",
   "main": "electron-main.js",
   "author": "Joseph Pai",
@@ -31,7 +31,10 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["x64", "arm64"]
+          "arch": [
+            "x64",
+            "arm64"
+          ]
         }
       ],
       "category": "public.app-category.utilities",
@@ -45,7 +48,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "NetMonitor-v${version}-win-${arch}.${ext}"
