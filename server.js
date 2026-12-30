@@ -38,7 +38,7 @@ const PORT = parsePort();
 const HOST = '127.0.0.1';
 const POLL_MS = 2000;
 const UPLOAD_EVENT_THRESHOLD = 32 * 1024;   // 位元組精確模式：單次輪詢上傳門檻
-const UPLOAD_ACTIVE_BPS = 1024;             // 節點即時上傳速度 >= 1KB/s 視為正在上傳
+const UPLOAD_ACTIVE_BYTES = 256;            // 節點單輪上傳 >= 256 bytes 即視為有上傳（可捕捉短暫／小量上傳）
 const NETTOP_BIN = '/usr/bin/nettop';
 const MERGE_WINDOW_MS = 15000;
 const NEWNODE_TTL_MS = 15 * 60 * 1000;      // 節點 15 分鐘未見 → 再接觸視為「新節點」
@@ -55,6 +55,7 @@ const state = {
   running: true,            // 啟動／停止旗標
   startedAt: Date.now(),
   byteMode: false,          // nettop 探測成功 → true
+  nettopReady: false,       // 是否已完成第一輪 nettop 基準取樣
   nettopFailStreak: 0,
   lastProbeAt: 0,           // 上次 nettop 探測時間（失敗後可定期重試）
   selfGeo: null,            // {lat, lon, country, city, query}
@@ -320,9 +321,12 @@ const NUM = /^\d+$/;
 
 function splitAddrPortNettop(s) {
   if (!s) return { addr: s, port: '' };
-  const i = s.lastIndexOf('.');
-  if (i < 0) return { addr: s, port: '' };
-  return { addr: s.slice(0, i), port: s.slice(i + 1) };
+  // nettop 的 IPv4 是 a.b.c.d:port，IPv6 常見為 addr.port 或 addr:port
+  const c = s.lastIndexOf(':');
+  const d = s.lastIndexOf('.');
+  if (c > d && /^\d+$/.test(s.slice(c + 1))) return { addr: s.slice(0, c), port: s.slice(c + 1) };
+  if (d >= 0 && /^\d+$/.test(s.slice(d + 1))) return { addr: s.slice(0, d), port: s.slice(d + 1) };
+  return { addr: s, port: '' };
 }
 
 function parseNettop(text) {
@@ -606,14 +610,21 @@ async function poll() {
         if (nettopRes.err) throw nettopRes.err;
         const txt = nettopRes.txt;
         const { procs, conns: nc } = parseNettop(txt);
+        const firstRound = !state.nettopReady;
         const dt = nettopState.lastTs ? (now - nettopState.lastTs) / 1000 : 0;
         nettopState.lastTs = now;
 
         for (const c of nc) {
           const key = `${c.pid}|${c.proto}|${c.local}:${c.localPort}>${c.remote}:${c.port}`;
           const prev = nettopState.lastConn.get(key);
-          c._dIn = prev ? Math.max(0, c.inBytes - prev.in) : 0;
-          c._dOut = prev ? Math.max(0, c.outBytes - prev.out) : 0;
+          if (!prev && firstRound) {
+            // 啟動第一輪既有連線只建立基準，不把連線建立以來的累計值算成上傳
+            c._dIn = 0; c._dOut = 0;
+          } else {
+            // 新連線第一次現身時，把它目前的累計位元組視為本輪增量（避免短暫上傳被漏算）
+            c._dIn = prev ? Math.max(0, c.inBytes - prev.in) : c.inBytes;
+            c._dOut = prev ? Math.max(0, c.outBytes - prev.out) : c.outBytes;
+          }
           nettopState.lastConn.set(key, { in: c.inBytes, out: c.outBytes });
           c.upSpeed = dt > 0 ? c._dOut / dt : 0;
           c.downSpeed = dt > 0 ? c._dIn / dt : 0;
@@ -631,7 +642,7 @@ async function poll() {
         }
         // 記錄最後上傳時間（用於「最新上傳節點」持續紅色判定）
         for (const node of state.nodeStats.values()) {
-          if (node._seen && node.upSpeed >= UPLOAD_ACTIVE_BPS) node.lastUploadAt = now;
+          if (node._seen && (node.upBytes || 0) >= UPLOAD_ACTIVE_BYTES) node.lastUploadAt = now;
         }
         for (const key of nettopState.lastConn.keys()) {
           if (!nc.some(c => `${c.pid}|${c.proto}|${c.local}:${c.localPort}>${c.remote}:${c.port}` === key)) {
@@ -657,6 +668,7 @@ async function poll() {
           }
         }
         state.nettopFailStreak = 0;
+        state.nettopReady = true;
       } catch (_) {
         state.nettopFailStreak++;
         if (state.nettopFailStreak >= 2) {
@@ -715,7 +727,7 @@ function snapshot() {
         procs: [...n.procs].slice(0, 6), connCount: n.connCount, lastSeen: n.lastSeen,
         inTotal: n.inTotal, outTotal: n.outTotal, upSpeed: n.upSpeed, downSpeed: n.downSpeed,
         upBytes: n.upBytes || 0, lastUploadAt: n.lastUploadAt || 0,
-        uploadingNow: state.byteMode && (n.upSpeed || 0) >= UPLOAD_ACTIVE_BPS,
+        uploadingNow: state.byteMode && (n.upBytes || 0) >= UPLOAD_ACTIVE_BYTES,
         lat: g ? g.lat : null, lon: g ? g.lon : null,
         country: g ? g.country : '', region: g ? g.region : '', city: g ? g.city : '',
         org: g ? g.org : '', asn: g ? g.asn : '', isp: g ? g.isp : '',
@@ -758,7 +770,7 @@ function snapshot() {
       : state.global.downSpeed,
     eventCount: state.totalEvents,
     latestUploadIp, latestUploadAt,
-    uploadActiveBps: UPLOAD_ACTIVE_BPS,
+    uploadActiveBytes: UPLOAD_ACTIVE_BYTES,
     nodes, processes, connections, events: state.events.slice(0, 100),
     selfGeo: state.selfGeo,
     error: state.lastError,
@@ -793,6 +805,7 @@ const server = http.createServer((req, res) => {
         nettopState.lastProc.clear();
         nettopState.lastConn.clear();
         nettopState.lastTs = 0;
+        state.nettopReady = false;
         probeNettop();
       } else if (action === 'stop') {
         state.running = false;
