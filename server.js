@@ -521,6 +521,14 @@ async function poll() {
     const now = Date.now();
     const baseline = now - state.startedAt < BASELINE_MS;
 
+    // 每輪先重置「即時」欄位，只保留本輪仍存在的程序／節點（避免已結束的連線殘留）
+    for (const st of state.procStats.values()) {
+      st.connCount = 0; st.upSpeed = 0; st.downSpeed = 0; st._seen = false;
+    }
+    for (const node of state.nodeStats.values()) {
+      node.connCount = 0; node.upSpeed = 0; node.downSpeed = 0; node._seen = false;
+    }
+
     const [connsTxt, netstatTxt] = await Promise.all([
       IS_WIN ? run('netstat', ['-ano', '-p', 'TCP'], 8000) : run('lsof', ['-i', '-n', '-P'], 8000),
       IS_WIN ? run('netstat', ['-e'], 5000) : run('netstat', ['-ib'], 5000),
@@ -546,6 +554,7 @@ async function poll() {
       }
       st.connCount = n;
       st.lastSeen = now;
+      st._seen = true;
       state.procStats.set(pid, st);
     }
     if (IS_WIN) {
@@ -564,6 +573,7 @@ async function poll() {
       node.procs.add(c.procName);
       node.connCount++;
       node.lastSeen = now;
+      node._seen = true;
       state.nodeStats.set(c.remote, node);
 
       const seen = state.nodeLastSeen.get(c.remote);
@@ -597,6 +607,7 @@ async function poll() {
           node.inTotal += c._dIn; node.outTotal += c._dOut;
           node.upSpeed += dt > 0 ? c._dOut / dt : 0;
           node.downSpeed += dt > 0 ? c._dIn / dt : 0;
+          node._seen = true;
           state.nodeStats.set(c.remote, node);
         }
         for (const key of nettopState.lastConn.keys()) {
@@ -614,6 +625,7 @@ async function poll() {
           st.upSpeed = dt > 0 ? dOut / dt : 0;
           st.downSpeed = dt > 0 ? dIn / dt : 0;
           st.outTotal = b.out; st.inTotal = b.in;
+          st._seen = true;
           state.procStats.set(pid, st);
           if (dOut >= UPLOAD_EVENT_THRESHOLD) {
             const deltas = {};
@@ -630,6 +642,10 @@ async function poll() {
         }
       }
     }
+
+    // 移除本輪已不存在的程序／節點，確保畫面只顯示目前連線
+    for (const [pid, st] of state.procStats) if (!st._seen) state.procStats.delete(pid);
+    for (const [ip, node] of state.nodeStats) if (!node._seen) state.nodeStats.delete(ip);
 
     state.connections = conns;
     state.baseline = baseline;
