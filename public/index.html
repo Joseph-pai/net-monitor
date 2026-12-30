@@ -167,7 +167,9 @@ footer { color: var(--dim); font-size: 11.5px; line-height: 1.7; margin-top: 6px
 </header>
 
 <div class="card">
-  <h2>連線節點拓撲 — <b>本機 ↔ 遠端節點</b>（線寬＝流量，節點大小＝累計傳輸量）</h2>
+  <h2>連線節點拓撲 — <b>本機 ↔ 遠端節點</b>（線寬＝流量，節點大小＝累計傳輸量）
+    <button id="btnResetView" class="btn" style="padding:4px 10px;font-size:12px;margin-left:10px;vertical-align:middle" onclick="resetMapView()">重置視角</button>
+  </h2>
   <div id="graphWrap">
     <div id="graph"></div>
   </div>
@@ -250,7 +252,22 @@ function fmtClock(ts) {
 }
 
 // ---------- Leaflet 世界地圖 Router ----------
-let _Lmap = null, _LarcLayer = null, _LnodeLayer = null, _Lfitted = false;
+let _Lmap = null, _LarcLayer = null, _LnodeLayer = null, _mapInitialized = false;
+const MAP_VIEW_KEY = 'netmon_map_view';
+function readSavedView() {
+  try {
+    const v = JSON.parse(localStorage.getItem(MAP_VIEW_KEY) || 'null');
+    if (v && Number.isFinite(v.lat) && Number.isFinite(v.lng) && Number.isFinite(v.zoom)) return v;
+  } catch (_) {}
+  return null;
+}
+function saveMapView() {
+  if (!_Lmap) return;
+  try {
+    const c = _Lmap.getCenter();
+    localStorage.setItem(MAP_VIEW_KEY, JSON.stringify({ lat: c.lat, lng: c.lng, zoom: _Lmap.getZoom() }));
+  } catch (_) {}
+}
 function ensureMap() {
   if (_Lmap) return _Lmap;
   _Lmap = L.map('graph', {
@@ -267,7 +284,17 @@ function ensureMap() {
   _Lmap.createPane('arcPane').style.zIndex = 300; // tilepane=200, overlaypane=400, 放 300
   _Lmap.createPane('nodePane').style.zIndex = 450; // overlaypane 上層
   _Lmap.setView([30, 110], 4);
+  // 記住使用者最後的位置與縮放
+  _Lmap.on('moveend zoomend', saveMapView);
   return _Lmap;
+}
+// 手動重置視角：重新框住目前所有節點
+function resetMapView() {
+  const map = ensureMap();
+  const b = _LnodeLayer && _LnodeLayer.getBounds ? _LnodeLayer.getBounds() : null;
+  if (b && b.isValid()) map.fitBounds(b, { padding: [60, 60], maxZoom: 12 });
+  else map.setView([30, 110], 4);
+  saveMapView();
 }
 
 // 平面弧線：直接在經緯度平面上以二次貝茲曲線連接兩點
@@ -340,11 +367,6 @@ function drawMapGraph(nodes, selfGeo, mode) {
   const map = ensureMap();
   _LarcLayer.clearLayers();
   _LnodeLayer.clearLayers();
-
-  if (!selfGeo || selfGeo.lat == null) {
-    map.setView([30, 110], 3);
-    _Lfitted = false;
-  }
 
   const selfLL = selfGeo ? [selfGeo.lat, selfGeo.lon] : [30, 110];
   const visible = nodes.filter(n => n.connCount > 0 || (mode === 'bytes' && (n.inTotal + n.outTotal > 0)));
@@ -437,14 +459,18 @@ function drawMapGraph(nodes, selfGeo, mode) {
     }
   }
 
-  // 首次 fitBounds
-  if (!_Lfitted && positioned.length > 0) {
-    const all = [[selfLL[0], selfLL[1]], ...positioned.map(p => [p.lat, p.lon])];
-    map.fitBounds(all, { padding: [60, 60], maxZoom: 12 });
-    _Lfitted = true;
-  } else if (!_Lfitted) {
-    map.setView(selfLL, 5);
-    _Lfitted = true;
+  // 首次定位只做一次（優先還原上次視角）；之後資料刷新只重畫圖層，不改動位置與縮放
+  if (!_mapInitialized) {
+    const saved = readSavedView();
+    if (saved) {
+      map.setView([saved.lat, saved.lng], saved.zoom, { animate: false });
+    } else if (positioned.length > 0) {
+      const all = [[selfLL[0], selfLL[1]], ...positioned.map(p => [p.lat, p.lon])];
+      map.fitBounds(all, { padding: [60, 60], maxZoom: 12, animate: false });
+    } else {
+      map.setView(selfLL, 5, { animate: false });
+    }
+    _mapInitialized = true;
   }
 }
 
@@ -574,6 +600,8 @@ async function exportPageToPDF(ev) {
       onclone: (doc) => {
         const b = doc.getElementById('btnPdf');
         if (b) { b.textContent = '轉換成 PDF 並下載'; b.style.opacity = '1'; }
+        const rv = doc.getElementById('btnResetView');
+        if (rv) rv.style.display = 'none';
         // 展開頁面中的內部捲動容器，並讓表格自動換行，確保 PDF 收錄完整內容
         const st = doc.createElement('style');
         st.textContent = `
