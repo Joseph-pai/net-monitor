@@ -36,7 +36,7 @@
       ],
       "category": "public.app-category.utilities",
       "identity": null,
-      "artifactName": "NetMonitor-${version}-${arch}.${ext}"
+      "artifactName": "NetMonitor-v${version}-mac-${arch}.${ext}"
     },
     "dmg": {
       "title": "Net Monitor ${version}"
@@ -48,7 +48,7 @@
           "arch": ["x64"]
         }
       ],
-      "artifactName": "NetMonitor-Setup-${version}-${arch}.${ext}"
+      "artifactName": "NetMonitor-v${version}-win-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

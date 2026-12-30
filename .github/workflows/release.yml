@@ -18,15 +18,25 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Get version
+        id: ver
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - run: npm ci
-      - name: Build macOS DMG (arm64 + x64)
+      - name: Build macOS DMG (arm64 + Intel x64)
         run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Rename Intel DMG
+        run: mv "dist/NetMonitor-v${{ steps.ver.outputs.version }}-mac-x64.dmg" "dist/NetMonitor-v${{ steps.ver.outputs.version }}-mac-Intel-x64.dmg"
       - uses: actions/upload-artifact@v4
         with:
-          name: mac-dmg
-          path: dist/*.dmg
+          name: NetMonitor-v${{ steps.ver.outputs.version }}-mac-arm64
+          path: dist/NetMonitor-v${{ steps.ver.outputs.version }}-mac-arm64.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetMonitor-v${{ steps.ver.outputs.version }}-mac-Intel-x64
+          path: dist/NetMonitor-v${{ steps.ver.outputs.version }}-mac-Intel-x64.dmg
           if-no-files-found: error
 
   build-win:
@@ -37,13 +47,17 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Get version
+        id: ver
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - name: Build Windows EXE (x64)
         run: npm run dist:win
       - uses: actions/upload-artifact@v4
         with:
-          name: win-exe
-          path: dist/*.exe
+          name: NetMonitor-v${{ steps.ver.outputs.version }}-win-x64
+          path: dist/NetMonitor-v${{ steps.ver.outputs.version }}-win-x64.exe
           if-no-files-found: error
 
   release:
