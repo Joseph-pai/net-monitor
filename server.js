@@ -39,6 +39,7 @@ const HOST = '127.0.0.1';
 const POLL_MS = 2000;
 const UPLOAD_EVENT_THRESHOLD = 32 * 1024;   // 位元組精確模式：單次輪詢上傳門檻
 const UPLOAD_ACTIVE_BYTES = 256;            // 節點單輪上傳 >= 256 bytes 即視為有上傳（可捕捉短暫／小量上傳）
+const NODE_KEEP_MS = 10 * 60 * 1000;        // 連線結束後節點保留 10 分鐘供點擊查看，之後才移除
 const NETTOP_BIN = '/usr/bin/nettop';
 const MERGE_WINDOW_MS = 15000;
 const NEWNODE_TTL_MS = 15 * 60 * 1000;      // 節點 15 分鐘未見 → 再接觸視為「新節點」
@@ -678,9 +679,12 @@ async function poll() {
       }
     }
 
-    // 移除本輪已不存在的程序／節點，確保畫面只顯示目前連線
+    // 程序只保留目前仍在執行的；節點連線結束後保留 NODE_KEEP_MS 供查看
     for (const [pid, st] of state.procStats) if (!st._seen) state.procStats.delete(pid);
-    for (const [ip, node] of state.nodeStats) if (!node._seen) state.nodeStats.delete(ip);
+    for (const [ip, node] of state.nodeStats) {
+      node.online = !!node._seen;
+      if (!node._seen && now - (node.lastSeen || 0) > NODE_KEEP_MS) state.nodeStats.delete(ip);
+    }
 
     state.connections = conns;
     state.baseline = baseline;
@@ -724,7 +728,7 @@ function snapshot() {
       const g = geoOf(ip);
       return {
         ip, scope: isPrivate(ip) ? 'lan' : 'wan',
-        procs: [...n.procs].slice(0, 6), connCount: n.connCount, lastSeen: n.lastSeen,
+        procs: [...n.procs].slice(0, 6), connCount: n.connCount, lastSeen: n.lastSeen, online: !!n.online,
         inTotal: n.inTotal, outTotal: n.outTotal, upSpeed: n.upSpeed, downSpeed: n.downSpeed,
         upBytes: n.upBytes || 0, lastUploadAt: n.lastUploadAt || 0,
         uploadingNow: state.byteMode && (n.upBytes || 0) >= UPLOAD_ACTIVE_BYTES,
