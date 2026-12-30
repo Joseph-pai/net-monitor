@@ -176,6 +176,7 @@ footer { color: var(--dim); font-size: 11.5px; line-height: 1.7; margin-top: 6px
   <div class="legend">
     <span><i style="background:#ffd54f"></i>本機位置</span>
     <span><i style="background:#ff3b3b"></i>正在上傳數據</span>
+    <span><i style="background:#4cc9f0"></i>一般連線節點</span>
     <span><i style="background:var(--up)"></i>主要為上傳</span>
     <span><i style="background:var(--down)"></i>主要為下載</span>
     <span><i style="background:#8a7bff"></i>雙向</span>
@@ -438,15 +439,14 @@ function drawMapGraph(nodes, selfGeo, mode) {
     const n = p.node;
     const total = n.inTotal + n.outTotal;
     const uploading = mode === 'bytes' && n.upSpeed > UPLOAD_ACTIVE_BPS;
-    const col = uploading ? '#ff3b3b' : (mode === 'bytes'
-      ? (n.outTotal > n.inTotal * 1.3 ? '#ff9f43' : n.inTotal > n.outTotal * 1.3 ? '#4cc9f0' : '#8a7bff')
-      : (n.scope === 'lan' ? '#4cc9f0' : '#ff9f43'));
+    // 正在上傳 → 紅色；其餘（已停止上傳或無上傳流量）→ 淺藍色圓點
+    const col = uploading ? '#ff3b3b' : '#4cc9f0';
     const r = mode === 'bytes'
       ? Math.max(4, Math.min(14, 4 + Math.sqrt(total) / 100))
       : Math.max(3, Math.min(12, 3 + n.connCount * 0.8));
     const cm = L.circleMarker([p.lat, p.lon], {
-      radius: uploading ? Math.max(r, 8) : r, color: col,
-      fillColor: uploading ? '#5a1414' : (n.scope === 'lan' ? '#1a4a5a' : '#4a2810'),
+      radius: uploading ? Math.max(r, 8) : Math.max(r, 4), color: col,
+      fillColor: uploading ? '#5a1414' : '#163a4a',
       fillOpacity: 0.85, weight: uploading ? 2.5 : 1.5,
       pane: 'nodePane',
     }).addTo(_LnodeLayer);

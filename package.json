@@ -38,6 +38,7 @@
         }
       ],
       "category": "public.app-category.utilities",
+      "icon": "build/icon.icns",
       "identity": null,
       "artifactName": "NetMonitor-v${version}-mac-${arch}.${ext}"
     },
@@ -53,6 +54,7 @@
           ]
         }
       ],
+      "icon": "build/icon.ico",
       "artifactName": "NetMonitor-v${version}-win-${arch}.${ext}"
     },
     "nsis": {

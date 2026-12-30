@@ -72,7 +72,7 @@ const fileSnapCache = new Map(); // pid -> {ts, result}
 const geoCache = new Map();     // ip -> {lat, lon, country, city, ts}
 const GEO_TTL_MS = 6 * 60 * 60 * 1000; // 地理位置快取 6 小時
 const GEO_BATCH_MAX = 30;       // ip-api.com batch 上限
-const GEO_MIN_INTERVAL_MS = 8000; // 至少 8 秒查一次（免費版 45 req/min）
+const GEO_MIN_INTERVAL_MS = 2000; // 至少 2 秒查一次（免費版 45 req/min）
 
 const IS_WIN = process.platform === 'win32';
 
@@ -88,7 +88,9 @@ function run(cmd, args, timeout = 8000) {
 
 function isPrivate(addr) {
   if (!addr) return false;
-  if (addr === '::1' || addr.startsWith('127.') || addr.startsWith('fe80:')) return true;
+  if (addr.startsWith('::ffff:')) return isPrivate(addr.slice(7));
+  if (addr === '::' || addr === '::1' || /^fe[89ab][0-9a-f]:/i.test(addr) || /^f[cd][0-9a-f]{2}:/i.test(addr)) return true;
+  if (addr.startsWith('127.') || addr.startsWith('fe80:')) return true;
   if (/^10\./.test(addr) || /^192\.168\./.test(addr) || /^172\.(1[6-9]|2\d|3[01])\./.test(addr)) return true;
   if (/^169\.254\./.test(addr)) return true;
   return false;
@@ -105,7 +107,7 @@ async function enrichGeo() {
   // 收集目前所有新的／過期的／缺 ASN 資訊的 WAN IP
   const needLookup = [];
   for (const ip of state.nodeStats.keys()) {
-    if (isPrivate(ip) || !ip.includes('.')) continue;
+    if (isPrivate(ip)) continue;
     const cached = geoCache.get(ip);
     if (!cached || now - cached.ts > GEO_TTL_MS || !cached.org) needLookup.push(ip);
   }
@@ -529,6 +531,11 @@ async function poll() {
       node.connCount = 0; node.upSpeed = 0; node.downSpeed = 0; node._seen = false;
     }
 
+    // nettop 與 lsof/netstat 並行執行，避免 nettop 拖慢每輪更新
+    const nettopPromise = state.byteMode
+      ? run('nettop', ['-x', '-l', '1'], 8000).then(txt => ({ txt })).catch(err => ({ err }))
+      : null;
+
     const [connsTxt, netstatTxt] = await Promise.all([
       IS_WIN ? run('netstat', ['-ano', '-p', 'TCP'], 8000) : run('lsof', ['-i', '-n', '-P'], 8000),
       IS_WIN ? run('netstat', ['-e'], 5000) : run('netstat', ['-ib'], 5000),
@@ -583,11 +590,14 @@ async function poll() {
         registerNewNodeEvent(c.pid, c.procName, c.remote);
       }
     }
+    enrichGeo(); // 新節點一出現就立刻查地理位置（非同步，不阻塞主流程）
 
     // 位元組精確模式（nettop 可用時）
-    if (state.byteMode) {
+    if (state.byteMode && nettopPromise) {
       try {
-        const txt = await run('nettop', ['-x', '-l', '1'], 8000);
+        const nettopRes = await nettopPromise;
+        if (nettopRes.err) throw nettopRes.err;
+        const txt = nettopRes.txt;
         const { procs, conns: nc } = parseNettop(txt);
         const dt = nettopState.lastTs ? (now - nettopState.lastTs) / 1000 : 0;
         nettopState.lastTs = now;
@@ -649,7 +659,6 @@ async function poll() {
 
     state.connections = conns;
     state.baseline = baseline;
-    enrichGeo(); // 非同步查地理位置，失敗不影響主流程
   } catch (err) {
     state.lastError = String(err && err.message || err);
   }
