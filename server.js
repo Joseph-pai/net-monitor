@@ -76,8 +76,8 @@ const nettopState = {
 const fileSnapCache = new Map(); // pid -> {ts, result}
 const geoCache = new Map();     // ip -> {lat, lon, country, city, ts}
 const GEO_TTL_MS = 6 * 60 * 60 * 1000; // 地理位置快取 6 小時
-const GEO_BATCH_MAX = 30;       // ip-api.com batch 上限
-const GEO_MIN_INTERVAL_MS = 2000; // 至少 2 秒查一次（免費版 45 req/min）
+const GEO_BATCH_MAX = 100;      // ip-api.com batch 上限
+const GEO_MIN_INTERVAL_MS = 3000; // 至少 3 秒查一次（免費版 45 req/min，保留安全餘量）
 
 const IS_WIN = process.platform === 'win32';
 
@@ -105,10 +105,12 @@ function stripScope(a) { return a ? a.split('%')[0] : a; }
 
 // ---------- IP 地理位置（ip-api.com 免費批量） ----------
 let _geoNextRun = 0;
-const GEO_HTTP_TIMEOUT = 12000; // 這台機器到 ip-api.com 延遲較高，留足餘量
+let _geoInFlight = false;
+let _geoFailStreak = 0;
+const GEO_HTTP_TIMEOUT = 5000; // 縮短逾時，失敗才不會長時間卡住新節點定位
 async function enrichGeo() {
   const now = Date.now();
-  if (now < _geoNextRun) return;
+  if (_geoInFlight || now < _geoNextRun) return;
   // 收集目前所有新的／過期的／缺 ASN 資訊的 WAN IP
   const needLookup = [];
   for (const ip of state.nodeStats.keys()) {
@@ -118,11 +120,15 @@ async function enrichGeo() {
   }
   if (!needLookup.length) return;
   const targets = [...new Set(needLookup)].slice(0, GEO_BATCH_MAX);
-  _geoNextRun = now + GEO_MIN_INTERVAL_MS;
+  _geoInFlight = true;
+  _geoNextRun = now + GEO_MIN_INTERVAL_MS; // 先佔位，避免重複並發
+  let ok = false;
   try {
     const http = require('http');
     const body = JSON.stringify(targets);
-    await new Promise((resolve) => {
+    ok = await new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => { if (!settled) { settled = true; resolve(v); } };
       const req = http.request({
         hostname: 'ip-api.com', port: 80,
         path: '/batch?fields=status,query,lat,lon,country,regionName,city,org,as,isp,message',
@@ -132,8 +138,10 @@ async function enrichGeo() {
         let data = '';
         res.on('data', chunk => data += chunk);
         res.on('end', () => {
+          if (res.statusCode && res.statusCode >= 400) return done(false);
           try {
             const arr = JSON.parse(data);
+            if (!Array.isArray(arr)) return done(false);
             for (const r of arr) {
               if (!r || r.status !== 'success') continue;
               geoCache.set(r.query, {
@@ -143,16 +151,26 @@ async function enrichGeo() {
                 ts: Date.now(),
               });
             }
-          } catch (_) {}
-          resolve();
+            done(true);
+          } catch (_) { done(false); }
         });
       });
-      req.on('timeout', () => { req.destroy(); resolve(); });
-      req.on('error', () => resolve());
+      req.on('timeout', () => { req.destroy(); done(false); });
+      req.on('error', () => done(false));
       req.write(body);
       req.end();
     });
-  } catch (_) { /* 免費服務失敗時靜默跳過 */ }
+  } catch (_) { ok = false; }
+  _geoInFlight = false;
+  if (ok) {
+    _geoFailStreak = 0;
+    _geoNextRun = Date.now() + GEO_MIN_INTERVAL_MS;
+  } else {
+    // 失敗退避：3s → 6s → 12s → 24s → 48s → 60s，避免一直打失敗的 API
+    _geoFailStreak = Math.min(_geoFailStreak + 1, 6);
+    const backoff = Math.min(60000, GEO_MIN_INTERVAL_MS * Math.pow(2, _geoFailStreak - 1));
+    _geoNextRun = Date.now() + backoff;
+  }
 }
 
 function geoOf(ip) {
