@@ -25,6 +25,7 @@
  */
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
@@ -60,6 +61,7 @@ const state = {
   nettopFailStreak: 0,
   lastProbeAt: 0,           // 上次 nettop 探測時間（失敗後可定期重試）
   selfGeo: null,            // {lat, lon, country, city, query}
+  selfPublicIp: '',         // 目前偵測到的本機公網 IP
   nodeLastSeen: new Map(),  // ip -> ts（新節點判定）
   nodeStats: new Map(),     // ip -> {procs:Set, connCount, lastSeen, inTotal, outTotal, upSpeed, downSpeed}
   procStats: new Map(),     // pid -> {name, path, connCount, lastSeen, upSpeed, downSpeed, outTotal, inTotal}
@@ -107,7 +109,9 @@ function stripScope(a) { return a ? a.split('%')[0] : a; }
 let _geoNextRun = 0;
 let _geoInFlight = false;
 let _geoFailStreak = 0;
-const GEO_HTTP_TIMEOUT = 5000; // 縮短逾時，失敗才不會長時間卡住新節點定位
+const NODE_GEO_TIMEOUT = 8000;  // 節點批次定位逾時
+const SELF_GEO_TIMEOUT = 15000; // 本機定位逾時（此網路到 ip-api 延遲較高，需留餘量）
+const SELF_GEO_FILE = path.join(DATA_DIR, 'self-geo.json');
 async function enrichGeo() {
   const now = Date.now();
   if (_geoInFlight || now < _geoNextRun) return;
@@ -133,7 +137,7 @@ async function enrichGeo() {
         hostname: 'ip-api.com', port: 80,
         path: '/batch?fields=status,query,lat,lon,country,regionName,city,org,as,isp,message',
         method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-        timeout: GEO_HTTP_TIMEOUT,
+        timeout: NODE_GEO_TIMEOUT,
       }, (res) => {
         let data = '';
         res.on('data', chunk => data += chunk);
@@ -179,15 +183,38 @@ function geoOf(ip) {
   return { lat: g.lat, lon: g.lon, country: g.country, region: g.region, city: g.city, org: g.org, asn: g.asn, isp: g.isp };
 }
 
-// 啟動時查自己的公網 IP + 地理位置
-async function probeSelfGeo() {
+// 啟動時查自己的公網 IP + 地理位置；失敗保留舊快取，不覆蓋成錯誤座標
+let _selfGeoInFlight = false;
+function loadSelfGeoCache() {
   try {
-    const http = require('http');
+    const j = JSON.parse(fs.readFileSync(SELF_GEO_FILE, 'utf8'));
+    if (j && Number.isFinite(j.lat) && Number.isFinite(j.lon)) {
+      state.selfGeo = {
+        lat: j.lat, lon: j.lon,
+        country: j.country || '', region: j.region || '', city: j.city || '',
+        org: j.org || '', asn: j.asn || '', isp: j.isp || '', query: j.query || '',
+      };
+      if (j.query) state.selfPublicIp = j.query;
+      console.log(`✓ 已載入上次本機位置：${state.selfGeo.city || ''}, ${state.selfGeo.country || ''} (${state.selfGeo.lat}, ${state.selfGeo.lon})`);
+    }
+  } catch (_) {}
+}
+function saveSelfGeoCache() {
+  if (!state.selfGeo) return;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(SELF_GEO_FILE, JSON.stringify({ ...state.selfGeo, savedAt: Date.now() }));
+  } catch (_) {}
+}
+async function probeSelfGeo() {
+  if (_selfGeoInFlight) return;
+  _selfGeoInFlight = true;
+  try {
     await new Promise((resolve) => {
       const req = http.request({
         hostname: 'ip-api.com', port: 80,
         path: '/json/?fields=status,query,lat,lon,country,regionName,city,org,as,isp,message',
-        timeout: GEO_HTTP_TIMEOUT,
+        timeout: SELF_GEO_TIMEOUT,
       }, (res) => {
         let data = '';
         res.on('data', chunk => data += chunk);
@@ -201,6 +228,8 @@ async function probeSelfGeo() {
                 org: r.org || '', asn: r.as || '', isp: r.isp || '',
                 query: r.query,
               };
+              if (r.query) state.selfPublicIp = r.query;
+              saveSelfGeoCache();
               console.log(`✓ 本機地理位置：${r.city || ''}, ${r.country || ''} (${r.lat}, ${r.lon}) · ASN ${r.as || '?'} · 公網 IP ${r.query}`);
             }
           } catch (_) {}
@@ -211,7 +240,84 @@ async function probeSelfGeo() {
       req.on('error', () => resolve());
       req.end();
     });
-  } catch (_) {}
+  } catch (_) {
+  } finally {
+    _selfGeoInFlight = false;
+  }
+}
+
+// 高頻偵測公網 IP／網路介面變動，只有變動時才重新定位（避免大量打地理位置 API）
+function httpGetText(url, timeoutMs = 2500) {
+  return new Promise((resolve, reject) => {
+    const mod = url.startsWith('https:') ? require('https') : http;
+    const req = mod.get(url, { timeout: timeoutMs }, (res) => {
+      if (res.statusCode && res.statusCode >= 400) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
+      let d = '';
+      res.on('data', c => d += c);
+      res.on('end', () => resolve(d));
+    });
+    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+    req.on('error', reject);
+  });
+}
+async function getPublicIp() {
+  const endpoints = [
+    { url: 'http://members.3322.org/dyndns/getip', kind: 'text' },
+    { url: 'https://ipv4.icanhazip.com', kind: 'text' },
+    { url: 'https://www.cloudflare.com/cdn-cgi/trace', kind: 'trace' },
+  ];
+  for (const ep of endpoints) {
+    try {
+      const txt = (await httpGetText(ep.url, 2500) || '').trim();
+      let ip = txt;
+      if (ep.kind === 'trace') {
+        const m = txt.match(/^ip=([0-9a-fA-F:.]+)/m);
+        ip = m ? m[1] : '';
+      }
+      if (/^[0-9a-fA-F:.]+$/.test(ip) && ip.length <= 45) return ip;
+    } catch (_) {}
+  }
+  return null;
+}
+let _ipCheckInFlight = false;
+async function checkPublicIpChange() {
+  if (_ipCheckInFlight) return;
+  _ipCheckInFlight = true;
+  try {
+    const ip = await getPublicIp();
+    if (ip && ip !== state.selfPublicIp) {
+      const prev = state.selfPublicIp || '?';
+      state.selfPublicIp = ip;
+      console.log(`↻ 公網 IP 變更：${prev} → ${ip}，重新定位本機位置`);
+      probeSelfGeo();
+    }
+  } catch (_) {
+  } finally {
+    _ipCheckInFlight = false;
+  }
+}
+function netIfSignature() {
+  try {
+    const ifs = os.networkInterfaces();
+    const parts = [];
+    for (const name of Object.keys(ifs).sort()) {
+      for (const a of ifs[name] || []) if (!a.internal) parts.push(`${name}:${a.address}`);
+    }
+    return parts.join('|');
+  } catch (_) { return ''; }
+}
+function startSelfGeoWatcher() {
+  let lastSig = netIfSignature();
+  let tick = 0;
+  setInterval(() => {
+    const sig = netIfSignature();
+    if (sig && sig !== lastSig) {
+      lastSig = sig;
+      checkPublicIpChange();
+    }
+    tick++;
+    if (tick >= 2) { tick = 0; checkPublicIpChange(); }
+  }, 1000);
 }
 
 // "[::1]:443" / "1.2.3.4:443" / "1.2.3.4.443"（BSD 點號埠）→ {addr, port}
@@ -562,7 +668,7 @@ async function poll() {
 
     // nettop 與 lsof/netstat 並行執行；-n 停用反查 DNS（否則 nettop 可能卡住數十秒）
     const nettopPromise = state.byteMode
-      ? run(NETTOP_BIN, ['-x', '-n', '-l', '1'], 8000).then(txt => ({ txt })).catch(err => ({ err }))
+      ? run(NETTOP_BIN, ['-x', '-n', '-l', '1'], 4000).then(txt => ({ txt })).catch(err => ({ err }))
       : null;
 
     const [connsTxt, netstatTxt] = await Promise.all([
@@ -878,5 +984,7 @@ refreshProcessPaths();
 setInterval(refreshProcessPaths, 10000);
 setInterval(probeNettop, 60000);
 probeNettop();
+loadSelfGeoCache();
 probeSelfGeo();
-setInterval(probeSelfGeo, 30 * 60 * 1000); // 半小時刷新一次本機地理位置
+startSelfGeoWatcher();
+setInterval(probeSelfGeo, 30 * 60 * 1000); // 半小時刷新一次本機地理位置（失敗時不覆蓋舊位置）
